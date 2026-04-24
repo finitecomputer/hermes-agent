@@ -310,6 +310,15 @@ PLATFORM_HINTS = {
         "bubbles, and videos (.mp4) play inline. You can also include image "
         "URLs in markdown format ![alt](url) and they will be sent as native photos."
     ),
+    "finite": (
+        "You are inside Finite.Computer, a web chat product with markdown, "
+        "image, video, audio, and file attachment rendering. Standard markdown "
+        "is supported. To deliver a file or generated media artifact, include "
+        "MEDIA:/absolute/path/to/file in your response; Finite will render it "
+        "as a native attachment. When you start a local web server for the user "
+        "to preview, register it with finitec service register using the current "
+        "FINITE_AGENT_ID and the dev server port."
+    ),
     "discord": (
         "You are in a Discord server or group chat communicating with your user. "
         "You can send media files natively: include MEDIA:/absolute/path/to/file "

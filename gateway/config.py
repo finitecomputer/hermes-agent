@@ -67,6 +67,7 @@ class Platform(Enum):
     WEIXIN = "weixin"
     BLUEBUBBLES = "bluebubbles"
     QQBOT = "qqbot"
+    FINITE = "finite"
 
 
 @dataclass
@@ -296,6 +297,11 @@ class GatewayConfig:
                 connected.append(platform)
             # Webhook uses enabled flag only (secrets are per-route)
             elif platform == Platform.WEBHOOK:
+                connected.append(platform)
+            # Finite uses enabled flag plus FINITE_AGENT_ID/extra.agent_id
+            elif platform == Platform.FINITE and (
+                config.extra.get("agent_id") or os.getenv("FINITE_AGENT_ID")
+            ):
                 connected.append(platform)
             # Feishu uses extra dict for app credentials
             elif platform == Platform.FEISHU and config.extra.get("app_id"):
@@ -1084,6 +1090,32 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
                 pass
         if webhook_secret:
             config.platforms[Platform.WEBHOOK].extra["secret"] = webhook_secret
+
+    # Finite platform
+    finite_enabled = os.getenv("FINITE_GATEWAY_ENABLED", "").lower() in ("true", "1", "yes")
+    finite_agent_id = os.getenv("FINITE_AGENT_ID", "")
+    finitec_bin = os.getenv("FINITEC_BIN", "")
+    finite_poll_timeout = os.getenv("FINITE_GATEWAY_POLL_TIMEOUT_SECS", "")
+    finite_home_thread = os.getenv("FINITE_HOME_THREAD") or os.getenv("FINITE_HOME_CHANNEL")
+    if finite_enabled or finite_agent_id:
+        if Platform.FINITE not in config.platforms:
+            config.platforms[Platform.FINITE] = PlatformConfig()
+        config.platforms[Platform.FINITE].enabled = True
+        if finite_agent_id:
+            config.platforms[Platform.FINITE].extra["agent_id"] = finite_agent_id
+        if finitec_bin:
+            config.platforms[Platform.FINITE].extra["finitec_bin"] = finitec_bin
+        if finite_poll_timeout:
+            try:
+                config.platforms[Platform.FINITE].extra["poll_timeout_secs"] = int(finite_poll_timeout)
+            except ValueError:
+                pass
+        if finite_home_thread:
+            config.platforms[Platform.FINITE].home_channel = HomeChannel(
+                platform=Platform.FINITE,
+                chat_id=finite_home_thread,
+                name=os.getenv("FINITE_HOME_THREAD_NAME", "Finite"),
+            )
 
     # DingTalk
     dingtalk_client_id = os.getenv("DINGTALK_CLIENT_ID")

@@ -97,6 +97,7 @@ _HOME_TARGET_ENV_VARS = {
     "weixin": "WEIXIN_HOME_CHANNEL",
     "bluebubbles": "BLUEBUBBLES_HOME_CHANNEL",
     "qqbot": "QQBOT_HOME_CHANNEL",
+    "finite": "FINITE_HOME_THREAD",
 }
 
 # Legacy env var names kept for back-compat.  Each entry is the current
@@ -337,6 +338,7 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
         "sms": Platform.SMS,
         "bluebubbles": Platform.BLUEBUBBLES,
         "qqbot": Platform.QQBOT,
+        "finite": Platform.FINITE,
     }
 
     # Optionally wrap the content with a header/footer so the user knows this

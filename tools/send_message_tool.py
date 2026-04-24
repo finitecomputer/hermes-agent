@@ -120,7 +120,7 @@ SEND_MESSAGE_SCHEMA = {
             },
             "target": {
                 "type": "string",
-                "description": "Delivery target. Format: 'platform' (uses home channel), 'platform:#channel-name', 'platform:chat_id', or 'platform:chat_id:thread_id' for Telegram topics and Discord threads. Examples: 'telegram', 'telegram:-1001234567890:17585', 'discord:999888777:555444333', 'discord:#bot-home', 'slack:#engineering', 'signal:+155****4567', 'matrix:!roomid:server.org', 'matrix:@user:server.org'"
+                "description": "Delivery target. Format: 'platform' (uses home channel), 'platform:#channel-name', 'platform:chat_id', or 'platform:chat_id:thread_id' for Telegram topics and Discord threads. Examples: 'telegram', 'telegram:-1001234567890:17585', 'discord:999888777:555444333', 'discord:#bot-home', 'slack:#engineering', 'finite:thread_local_notes', 'signal:+155****4567', 'matrix:!roomid:server.org', 'matrix:@user:server.org'"
             },
             "message": {
                 "type": "string",
@@ -215,6 +215,7 @@ def _handle_send(args):
         "weixin": Platform.WEIXIN,
         "email": Platform.EMAIL,
         "sms": Platform.SMS,
+        "finite": Platform.FINITE,
     }
     platform = platform_map.get(platform_name)
     if not platform:
@@ -478,6 +479,10 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     if platform == Platform.WEIXIN:
         return await _send_weixin(pconfig, chat_id, message, media_files=media_files)
 
+    # --- Finite: send through finitec so web UI receives native attachments ---
+    if platform == Platform.FINITE:
+        return await _send_finite(pconfig, chat_id, message, media_files=media_files)
+
     # --- Discord: special handling for media attachments ---
     if platform == Platform.DISCORD:
         last_result = None
@@ -532,7 +537,7 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     if media_files and not message.strip():
         return {
             "error": (
-                f"send_message MEDIA delivery is currently only supported for telegram, discord, matrix, weixin, and signal; "
+                f"send_message MEDIA delivery is currently only supported for telegram, discord, matrix, weixin, signal, and finite; "
                 f"target {platform.value} had only media attachments"
             )
         }
@@ -540,7 +545,7 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     if media_files:
         warning = (
             f"MEDIA attachments were omitted for {platform.value}; "
-            "native send_message media delivery is currently only supported for telegram, discord, matrix, weixin, and signal"
+            "native send_message media delivery is currently only supported for telegram, discord, matrix, weixin, signal, and finite"
         )
 
     last_result = None
@@ -1359,6 +1364,43 @@ async def _send_weixin(pconfig, chat_id, message, media_files=None):
         )
     except Exception as e:
         return _error(f"Weixin send failed: {e}")
+
+
+async def _send_finite(pconfig, chat_id, message, media_files=None):
+    """Send to a Finite thread through finitec."""
+    try:
+        from gateway.platforms.finite import FiniteAdapter, check_finite_requirements
+        if not check_finite_requirements():
+            return {"error": "Finite requirements not met. Need finitec or FINITEC_BIN."}
+    except ImportError:
+        return {"error": "Finite adapter not available."}
+
+    adapter = FiniteAdapter(pconfig)
+    if not adapter.agent_id:
+        return {"error": "Finite is missing FINITE_AGENT_ID or platforms.finite.extra.agent_id"}
+
+    media_files = media_files or []
+    metadata = {}
+    if media_files:
+        metadata["attachments"] = [
+            {
+                "type": "file",
+                "path": path,
+                "name": os.path.basename(path),
+            }
+            for path, _is_voice in media_files
+        ]
+        metadata["_finite_kind"] = "media"
+
+    result = await adapter.send(chat_id=chat_id, content=message, metadata=metadata)
+    if not result.success:
+        return _error(f"Finite send failed: {result.error}")
+    return {
+        "success": True,
+        "platform": "finite",
+        "chat_id": chat_id,
+        "message_id": result.message_id,
+    }
 
 
 async def _send_bluebubbles(extra, chat_id, message):
