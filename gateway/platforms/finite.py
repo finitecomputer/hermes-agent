@@ -130,7 +130,7 @@ class FiniteAdapter(BasePlatformAdapter):
         *,
         finalize: bool = False,
     ) -> SendResult:
-        status = "complete" if finalize or "▉" not in content else "running"
+        status = "complete" if finalize else "running"
         result = await self._finitec_json(
             [
                 "gateway",
@@ -159,15 +159,34 @@ class FiniteAdapter(BasePlatformAdapter):
         async with lock:
             if chat_id in self._typing_message_by_chat:
                 return
-            result = await self.send(
-                chat_id=chat_id,
-                content="Hermes is working",
-                metadata={
-                    **(metadata or {}),
-                    "_finite_kind": "status",
-                    "_finite_status": "running",
-                },
+            send_task = asyncio.create_task(
+                self.send(
+                    chat_id=chat_id,
+                    content="Hermes is working",
+                    metadata={
+                        **(metadata or {}),
+                        "_finite_kind": "status",
+                        "_finite_status": "running",
+                    },
+                )
             )
+            try:
+                result = await asyncio.shield(send_task)
+            except asyncio.CancelledError:
+                try:
+                    result = await send_task
+                except Exception:
+                    raise
+                if result.success and result.message_id:
+                    await asyncio.shield(
+                        self.edit_message(
+                            chat_id=chat_id,
+                            message_id=result.message_id,
+                            content="",
+                            finalize=True,
+                        )
+                    )
+                raise
             if result.success and result.message_id:
                 self._typing_message_by_chat[chat_id] = result.message_id
 
@@ -370,7 +389,7 @@ class FiniteAdapter(BasePlatformAdapter):
         if stripped == "Hermes is working":
             return "status"
         first = stripped.splitlines()[0]
-        if first.startswith(("⚙", "🔧", "🛠", "🔍", "📖", "💻", "🌐", "⚡")):
+        if first.startswith(("⚙", "🔧", "🛠", "🔍", "🔎", "📖", "💻", "🌐", "⚡")):
             return "tool"
         return "message"
 

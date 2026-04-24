@@ -9481,7 +9481,14 @@ class GatewayRunner:
             _progress_thread_id = source.thread_id or event_message_id
         else:
             _progress_thread_id = source.thread_id
-        _progress_metadata = {"thread_id": _progress_thread_id} if _progress_thread_id else None
+        _progress_metadata = {"thread_id": _progress_thread_id} if _progress_thread_id else {}
+        if source.platform == Platform.FINITE:
+            _progress_metadata.update({
+                "_finite_kind": "tool",
+                "_finite_status": "running",
+            })
+        if not _progress_metadata:
+            _progress_metadata = None
 
         async def send_progress_messages():
             if not progress_queue:
@@ -9607,6 +9614,7 @@ class GatewayRunner:
                                 chat_id=source.chat_id,
                                 message_id=progress_msg_id,
                                 content=full_text,
+                                finalize=True,
                             )
                         except Exception:
                             pass
