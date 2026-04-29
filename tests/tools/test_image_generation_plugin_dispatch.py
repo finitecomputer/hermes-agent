@@ -50,6 +50,7 @@ class TestPluginDispatch:
         assert payload["success"] is True
         assert payload["provider"] == "codex"
         assert payload["image"] == "/tmp/codex-test.png"
+        assert payload["media_tag"] == "MEDIA:/tmp/codex-test.png"
         assert payload["aspect_ratio"] == "square"
 
     def test_dispatch_reports_missing_registered_provider(self, monkeypatch, tmp_path):

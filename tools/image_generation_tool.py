@@ -482,6 +482,43 @@ def _extract_http_status(exc: BaseException) -> Optional[int]:
     return None
 
 
+def _image_delivery_fields(image: Optional[str]) -> Dict[str, str]:
+    """Return agent-facing delivery hints for image tool results.
+
+    Gateways already know how to turn markdown image URLs and MEDIA:/path tags
+    into native attachments. Put those exact forms in the tool result so the
+    model does not have to rediscover the platform syntax after generation.
+    """
+    if not image:
+        return {}
+
+    value = str(image).strip()
+    if value.startswith(("http://", "https://")):
+        return {
+            "image_markdown": f"![generated image]({value})",
+            "delivery_hint": "Include image_markdown in your reply so chat clients render the generated image inline.",
+        }
+
+    local_path = value
+    if local_path.startswith("file://"):
+        local_path = local_path[7:]
+    local_path = os.path.expanduser(local_path)
+    if os.path.isabs(local_path):
+        return {
+            "media_tag": f"MEDIA:{local_path}",
+            "delivery_hint": "Include media_tag in your reply so chat clients receive the generated image as an attachment.",
+        }
+
+    return {}
+
+
+def _with_image_delivery_hints(result: Dict[str, Any]) -> Dict[str, Any]:
+    enriched = dict(result)
+    for key, value in _image_delivery_fields(enriched.get("image")).items():
+        enriched.setdefault(key, value)
+    return enriched
+
+
 # ---------------------------------------------------------------------------
 # Model resolution + payload construction
 # ---------------------------------------------------------------------------
@@ -739,6 +776,7 @@ def image_generate_tool(
             "success": True,
             "image": formatted_images[0]["url"] if formatted_images else None,
         }
+        response_data = _with_image_delivery_hints(response_data)
 
         debug_call_data["success"] = True
         debug_call_data["images_generated"] = len(formatted_images)
@@ -969,7 +1007,7 @@ def _dispatch_to_plugin_provider(prompt: str, aspect_ratio: str):
             "error": "Provider returned a non-dict result",
             "error_type": "provider_contract",
         })
-    return json.dumps(result)
+    return json.dumps(_with_image_delivery_hints(result))
 
 
 def _handle_image_generate(args, **kw):

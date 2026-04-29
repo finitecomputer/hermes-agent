@@ -414,6 +414,37 @@ class TestExtractHttpStatus:
         assert image_tool._extract_http_status(exc) is None
 
 
+class TestImageDeliveryHints:
+    """Image results should include exact syntax gateways already understand."""
+
+    def test_remote_image_gets_markdown_hint(self, image_tool):
+        result = image_tool._with_image_delivery_hints({
+            "success": True,
+            "image": "https://fal.media/generated.png",
+        })
+
+        assert result["image_markdown"] == "![generated image](https://fal.media/generated.png)"
+        assert "image_markdown" in result["delivery_hint"]
+
+    def test_local_image_gets_media_tag_hint(self, image_tool):
+        result = image_tool._with_image_delivery_hints({
+            "success": True,
+            "image": "/tmp/generated.png",
+        })
+
+        assert result["media_tag"] == "MEDIA:/tmp/generated.png"
+        assert "media_tag" in result["delivery_hint"]
+
+    def test_existing_provider_fields_are_not_overwritten(self, image_tool):
+        result = image_tool._with_image_delivery_hints({
+            "success": True,
+            "image": "https://fal.media/generated.png",
+            "image_markdown": "![custom](https://example.com/custom.png)",
+        })
+
+        assert result["image_markdown"] == "![custom](https://example.com/custom.png)"
+
+
 class TestManagedGatewayErrorTranslation:
     """4xx from the Nous managed gateway should be translated to a user-actionable message."""
 

@@ -315,7 +315,9 @@ PLATFORM_HINTS = {
         "image, video, audio, and file attachment rendering. Standard markdown "
         "is supported. To deliver a file or generated media artifact, include "
         "MEDIA:/absolute/path/to/file in your response; Finite will render it "
-        "as a native attachment. When you start a local web server for the user "
+        "as a native attachment. If an image-generation tool returns "
+        "image_markdown or media_tag, include that field in your reply so the "
+        "generated image is visible in chat. When you start a local web server for the user "
         "to preview, register it with finitec service register using the current "
         "FINITE_AGENT_ID and the dev server port."
     ),
