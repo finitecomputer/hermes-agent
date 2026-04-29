@@ -401,7 +401,6 @@ class FiniteAdapter(BasePlatformAdapter):
             return _FinitecResult(False, {}, "finitec not configured", False)
         command = [*self._finitec_cmd, *args]
         env = os.environ.copy()
-        env.setdefault("FINITE_API_URL", os.getenv("FINITE_API_URL", "http://127.0.0.1:4545"))
         try:
             proc = await asyncio.create_subprocess_exec(
                 *command,
