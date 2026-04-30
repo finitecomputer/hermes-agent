@@ -317,7 +317,9 @@ PLATFORM_HINTS = {
         "MEDIA:/absolute/path/to/file in your response; Finite will render it "
         "as a native attachment. If an image-generation tool returns "
         "image_markdown or media_tag, include that field in your reply so the "
-        "generated image is visible in chat. When you start a local web server for the user "
+        "generated image is visible in this chat. Do not redirect generated "
+        "images or files to another configured messaging platform unless the "
+        "user explicitly asks for that. When you start a local web server for the user "
         "to preview, register it with finitec service register using the current "
         "FINITE_AGENT_ID and the dev server port."
     ),
