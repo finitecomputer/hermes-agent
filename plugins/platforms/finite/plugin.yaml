@@ -1,0 +1,9 @@
+name: finite-platform
+kind: platform
+version: 1.0.0
+description: >
+  Finite Computer gateway adapter for Hermes Agent.
+  Connects Hermes to Finite chat through the finitec relay CLI.
+author: Finite Computer
+requires_env:
+  - FINITE_AGENT_ID
