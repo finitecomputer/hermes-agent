@@ -280,6 +280,18 @@ class FiniteAdapter(BasePlatformAdapter):
             metadata=metadata,
         )
 
+    @staticmethod
+    def extract_local_files(content: str):
+        """Disable implicit local-path delivery for Finite chat.
+
+        Finite injects local attachment paths into inbound event metadata so
+        Hermes can inspect uploaded files. If the assistant later mentions one
+        of those paths while explaining context, the generic gateway heuristic
+        would otherwise send that same file back as a new native attachment.
+        Explicit MEDIA:/path tags still use the normal media delivery path.
+        """
+        return [], content
+
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
         return {"id": chat_id, "name": chat_id, "type": "finite"}
 
