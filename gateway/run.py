@@ -361,9 +361,62 @@ def _home_thread_env_var(platform_name: str) -> str:
     return f"{_home_target_env_var(platform_name)}_THREAD_ID"
 
 
+_RESTART_NOTIFY_FILENAME = ".restart_notify.json"
+_RESTART_COMPLETION_MESSAGE_DEFAULT = "♻ Gateway restarted successfully. Your session continues."
+_RESTART_COMPLETION_MESSAGE_LIFECYCLE = "♻️ Gateway online — Hermes is back and ready."
+
+
+def _restart_notify_path() -> Path:
+    return _hermes_home / _RESTART_NOTIFY_FILENAME
+
+
 def _restart_notification_pending() -> bool:
-    """Return True when a /restart completion marker is waiting to be delivered."""
-    return (_hermes_home / ".restart_notify.json").exists()
+    """Return True when a restart completion marker is waiting to be delivered."""
+    return _restart_notify_path().exists()
+
+
+def _restart_target_tuple(raw: Any) -> Optional[tuple[str, str, Optional[str]]]:
+    if not isinstance(raw, dict):
+        return None
+    platform = raw.get("platform")
+    chat_id = raw.get("chat_id")
+    if not platform or not chat_id:
+        return None
+    thread_id = raw.get("thread_id")
+    return (
+        str(platform),
+        str(chat_id),
+        str(thread_id) if thread_id else None,
+    )
+
+
+def _restart_target_payload(target: tuple[str, str, Optional[str]]) -> dict:
+    platform, chat_id, thread_id = target
+    payload = {"platform": platform, "chat_id": chat_id}
+    if thread_id:
+        payload["thread_id"] = thread_id
+    return payload
+
+
+def _restart_notification_targets(data: Any) -> list[tuple[str, str, Optional[str]]]:
+    """Read legacy and multi-target restart notification marker payloads."""
+    if not isinstance(data, dict):
+        return []
+
+    targets: list[tuple[str, str, Optional[str]]] = []
+    seen: set[tuple[str, str, Optional[str]]] = set()
+
+    for raw_target in data.get("targets") or []:
+        target = _restart_target_tuple(raw_target)
+        if target and target not in seen:
+            seen.add(target)
+            targets.append(target)
+
+    legacy_target = _restart_target_tuple(data)
+    if legacy_target and legacy_target not in seen:
+        targets.append(legacy_target)
+
+    return targets
 
 
 # Mark this process as a gateway so cli.py's module-level load_cli_config()
@@ -2800,6 +2853,61 @@ class GatewayRunner:
             except Exception as e:
                 logger.debug("Failed interrupting agent during shutdown: %s", e)
 
+    def _write_restart_notification_marker(
+        self,
+        targets: list[tuple[str, str, Optional[str]]],
+        *,
+        message: Optional[str] = None,
+    ) -> None:
+        """Persist restart completion targets for the next gateway process.
+
+        ``.restart_notify.json`` started as a single-target marker for
+        ``/restart``. Keep that shape readable, but allow lifecycle restarts to
+        add every chat/home target that saw the restart warning so startup can
+        send the matching "back online" message.
+        """
+        if not targets:
+            return
+
+        notify_path = _restart_notify_path()
+        existing: dict[str, Any] = {}
+        if notify_path.exists():
+            try:
+                loaded = json.loads(notify_path.read_text())
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except Exception as exc:
+                logger.debug("Failed to read restart notify marker for merge: %s", exc)
+
+        merged_targets: list[tuple[str, str, Optional[str]]] = []
+        seen: set[tuple[str, str, Optional[str]]] = set()
+        for target in [*_restart_notification_targets(existing), *targets]:
+            if target in seen:
+                continue
+            seen.add(target)
+            merged_targets.append(target)
+
+        payload: dict[str, Any] = {
+            "targets": [_restart_target_payload(target) for target in merged_targets],
+            "message": (
+                existing.get("message")
+                or message
+                or os.getenv("HERMES_GATEWAY_RESTARTED_MESSAGE")
+                or _RESTART_COMPLETION_MESSAGE_LIFECYCLE
+            ),
+            "requested_at": existing.get("requested_at") or time.time(),
+        }
+
+        # Preserve the legacy single-target fields for older readers and for
+        # simple debugging with `cat .restart_notify.json`.
+        if merged_targets:
+            payload.update(_restart_target_payload(merged_targets[0]))
+
+        try:
+            atomic_json_write(notify_path, payload, indent=None)
+        except Exception as exc:
+            logger.debug("Failed to write restart notification marker: %s", exc)
+
     async def _notify_active_sessions_of_shutdown(self) -> None:
         """Send shutdown/restart notifications to active chats and home channels.
 
@@ -2819,6 +2927,7 @@ class GatewayRunner:
         msg = f"⚠️ Gateway {action} — {hint}"
 
         notified: set[tuple[str, str, Optional[str]]] = set()
+        restart_completion_targets: list[tuple[str, str, Optional[str]]] = []
         for session_key in active:
             source = None
             try:
@@ -2886,6 +2995,7 @@ class GatewayRunner:
                     continue
 
                 notified.add(dedup_key)
+                restart_completion_targets.append(dedup_key)
                 logger.info(
                     "Sent shutdown notification to active chat %s:%s",
                     platform_str, chat_id,
@@ -2934,6 +3044,7 @@ class GatewayRunner:
                     continue
 
                 notified.add(dedup_key)
+                restart_completion_targets.append(dedup_key)
                 logger.info(
                     "Sent shutdown notification to home channel %s:%s",
                     platform.value,
@@ -2946,6 +3057,13 @@ class GatewayRunner:
                     home.chat_id,
                     e,
                 )
+
+        if self._restart_requested:
+            self._write_restart_notification_marker(
+                restart_completion_targets,
+                message=os.getenv("HERMES_GATEWAY_RESTARTED_MESSAGE")
+                or _RESTART_COMPLETION_MESSAGE_LIFECYCLE,
+            )
 
     def _finalize_shutdown_agents(self, active_agents: Dict[str, Any]) -> None:
         for agent in active_agents.values():
@@ -3767,19 +3885,16 @@ class GatewayRunner:
 
         # Notify the chat that initiated /restart that the gateway is back.
         restart_notification_pending = _restart_notification_pending()
-        delivered_restart_target = await self._send_restart_notification()
+        delivered_restart_targets = await self._send_restart_notification()
 
         # Broadcast a lightweight "gateway is back" message to configured
         # home channels only when this startup is resuming from /restart. If a
         # /restart requester already received a direct completion notice in the
         # same chat, skip the generic broadcast there to avoid duplicates while
         # still allowing a home-channel fallback when the direct send fails.
-        if restart_notification_pending or delivered_restart_target is not None:
-            skip_home_targets = (
-                {delivered_restart_target} if delivered_restart_target else None
-            )
+        if restart_notification_pending or delivered_restart_targets:
             await self._send_home_channel_startup_notifications(
-                skip_targets=skip_home_targets,
+                skip_targets=delivered_restart_targets or None,
             )
 
         # Automatically continue fresh sessions that were interrupted by the
@@ -8921,11 +9036,13 @@ class GatewayRunner:
             notify_data = {
                 "platform": event.source.platform.value if event.source.platform else None,
                 "chat_id": event.source.chat_id,
+                "message": _RESTART_COMPLETION_MESSAGE_DEFAULT,
+                "requested_at": time.time(),
             }
             if event.source.thread_id:
                 notify_data["thread_id"] = event.source.thread_id
             atomic_json_write(
-                _hermes_home / ".restart_notify.json",
+                _restart_notify_path(),
                 notify_data,
                 indent=None,
             )
@@ -13150,68 +13267,76 @@ class GatewayRunner:
 
         return True
 
-    async def _send_restart_notification(self) -> Optional[tuple[str, str, Optional[str]]]:
-        """Notify the chat that initiated /restart that the gateway is back."""
-        notify_path = _hermes_home / ".restart_notify.json"
+    async def _send_restart_notification(self) -> set[tuple[str, str, Optional[str]]]:
+        """Notify restart targets that the gateway is back."""
+        notify_path = _restart_notify_path()
         if not notify_path.exists():
-            return None
+            return set()
 
+        delivered: set[tuple[str, str, Optional[str]]] = set()
         try:
             data = json.loads(notify_path.read_text())
-            platform_str = data.get("platform")
-            chat_id = data.get("chat_id")
-            thread_id = data.get("thread_id")
+            targets = _restart_notification_targets(data)
+            if not targets:
+                return set()
 
-            if not platform_str or not chat_id:
-                return None
+            message = (
+                data.get("message")
+                if isinstance(data, dict) and isinstance(data.get("message"), str)
+                else None
+            ) or _RESTART_COMPLETION_MESSAGE_DEFAULT
 
-            platform = Platform(platform_str)
-            adapter = self.adapters.get(platform)
-            if not adapter:
-                logger.debug(
-                    "Restart notification skipped: %s adapter not connected",
-                    platform_str,
+            for platform_str, chat_id, thread_id in targets:
+                platform = Platform(platform_str)
+                adapter = self.adapters.get(platform)
+                if not adapter:
+                    logger.debug(
+                        "Restart notification skipped: %s adapter not connected",
+                        platform_str,
+                    )
+                    continue
+
+                platform_cfg = self.config.platforms.get(platform)
+                if platform_cfg is not None and not platform_cfg.gateway_restart_notification:
+                    logger.info(
+                        "Restart notification suppressed: %s has gateway_restart_notification=false",
+                        platform_str,
+                    )
+                    continue
+
+                metadata = {"thread_id": thread_id} if thread_id else None
+                result = await adapter.send(
+                    chat_id,
+                    message,
+                    metadata=metadata,
                 )
-                return None
+                # adapter.send() catches provider errors (e.g. "Chat not found")
+                # and returns SendResult(success=False) rather than raising, so
+                # we must inspect the result before claiming success — otherwise
+                # the log line is misleading and hides real delivery failures.
+                if result is not None and getattr(result, "success", True) is False:
+                    logger.warning(
+                        "Restart notification to %s:%s was not delivered: %s",
+                        platform_str,
+                        chat_id,
+                        getattr(result, "error", "send returned success=False"),
+                    )
+                    continue
 
-            platform_cfg = self.config.platforms.get(platform)
-            if platform_cfg is not None and not platform_cfg.gateway_restart_notification:
+                target = (platform_str, chat_id, thread_id)
+                delivered.add(target)
                 logger.info(
-                    "Restart notification suppressed: %s has gateway_restart_notification=false",
-                    platform_str,
-                )
-                return None
-
-            metadata = {"thread_id": thread_id} if thread_id else None
-            result = await adapter.send(
-                str(chat_id),
-                "♻ Gateway restarted successfully. Your session continues.",
-                metadata=metadata,
-            )
-            # adapter.send() catches provider errors (e.g. "Chat not found")
-            # and returns SendResult(success=False) rather than raising, so
-            # we must inspect the result before claiming success — otherwise
-            # the log line is misleading and hides real delivery failures.
-            if result is not None and getattr(result, "success", True) is False:
-                logger.warning(
-                    "Restart notification to %s:%s was not delivered: %s",
+                    "Sent restart notification to %s:%s",
                     platform_str,
                     chat_id,
-                    getattr(result, "error", "send returned success=False"),
                 )
-                return None
-
-            logger.info(
-                "Sent restart notification to %s:%s",
-                platform_str,
-                chat_id,
-            )
-            return str(platform_str), str(chat_id), str(thread_id) if thread_id else None
         except Exception as e:
             logger.warning("Restart notification failed: %s", e)
-            return None
+            return delivered
         finally:
             notify_path.unlink(missing_ok=True)
+
+        return delivered
 
     async def _send_home_channel_startup_notifications(
         self,
@@ -16856,6 +16981,13 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
             except Exception as e:
                 logger.debug("Planned stop marker check failed: %s", e)
 
+        lifecycle_restart = (
+            received_signal == signal.SIGTERM
+            and not planned_takeover
+            and not planned_stop
+            and is_truthy_value(os.getenv("HERMES_GATEWAY_SIGTERM_RESTART"))
+        )
+
         # Fast (<10ms) snapshot of who's asking us to shut down — runs
         # synchronously inside the asyncio signal handler, so we keep it
         # purely stdlib + /proc reads, no subprocesses.  See PR #15826
@@ -16882,6 +17014,11 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
             logger.info(
                 "Received %s as a planned gateway stop — exiting cleanly",
                 _shutdown_ctx["signal"] if _shutdown_ctx else "SIGTERM/SIGINT",
+            )
+        elif lifecycle_restart:
+            logger.info(
+                "Received %s as a lifecycle restart request — draining for restart",
+                _shutdown_ctx["signal"] if _shutdown_ctx else "SIGTERM",
             )
         else:
             _signal_initiated_shutdown = True
@@ -16912,7 +17049,10 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
                 )
             except Exception as _e:
                 logger.debug("spawn_async_diagnostic failed: %s", _e)
-        asyncio.create_task(runner.stop())
+        if lifecycle_restart:
+            runner.request_restart(detached=False, via_service=True)
+        else:
+            asyncio.create_task(runner.stop())
 
     def restart_signal_handler():
         runner.request_restart(detached=False, via_service=True)

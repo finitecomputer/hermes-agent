@@ -33,6 +33,22 @@ def test_restart_notification_pending_true_with_marker(tmp_path, monkeypatch):
     assert gateway_run._restart_notification_pending() is True
 
 
+def test_restart_notification_targets_supports_legacy_and_multi_target_payloads():
+    data = {
+        "platform": "telegram",
+        "chat_id": "42",
+        "targets": [
+            {"platform": "telegram", "chat_id": "42"},
+            {"platform": "telegram", "chat_id": "99", "thread_id": "topic-7"},
+        ],
+    }
+
+    assert gateway_run._restart_notification_targets(data) == [
+        ("telegram", "42", None),
+        ("telegram", "99", "topic-7"),
+    ]
+
+
 # ── _handle_restart_command writes .restart_notify.json ──────────────────
 
 
@@ -356,7 +372,7 @@ async def test_send_restart_notification_delivers_and_cleans_up(tmp_path, monkey
 
     delivered_target = await runner._send_restart_notification()
 
-    assert delivered_target == ("telegram", "42", None)
+    assert delivered_target == {("telegram", "42", None)}
     adapter.send.assert_called_once()
     call_args = adapter.send.call_args
     assert call_args[0][0] == "42"  # chat_id
@@ -382,7 +398,7 @@ async def test_send_restart_notification_with_thread(tmp_path, monkeypatch):
 
     delivered_target = await runner._send_restart_notification()
 
-    assert delivered_target == ("telegram", "99", "topic_7")
+    assert delivered_target == {("telegram", "99", "topic_7")}
     call_args = adapter.send.call_args
     assert call_args[1]["metadata"] == {"thread_id": "topic_7"}
     assert not notify_path.exists()
@@ -439,7 +455,7 @@ async def test_send_restart_notification_cleans_up_on_send_failure(
     delivered_target = await runner._send_restart_notification()
 
     # File cleaned up even though send raised.
-    assert delivered_target is None
+    assert delivered_target == set()
     assert not notify_path.exists()
 
 
@@ -483,7 +499,7 @@ async def test_send_restart_notification_logs_warning_on_sendresult_failure(
         and "was not delivered" in r.getMessage()
         and "Chat not found" in r.getMessage()
     ]
-    assert delivered_target is None
+    assert delivered_target == set()
     assert not success_lines, (
         "Expected no INFO 'Sent restart notification' line when send failed, "
         f"got: {[r.getMessage() for r in success_lines]}"
@@ -567,7 +583,7 @@ async def test_send_restart_notification_skipped_when_flag_disabled(
 
     delivered_target = await runner._send_restart_notification()
 
-    assert delivered_target is None
+    assert delivered_target == set()
     adapter.send.assert_not_called()
     assert not notify_path.exists()
 
@@ -597,12 +613,90 @@ async def test_send_restart_notification_logs_info_on_sendresult_success(
         r for r in caplog.records
         if r.levelname == "INFO" and "Sent restart notification" in r.getMessage()
     ]
-    assert delivered_target == ("telegram", "42", None)
+    assert delivered_target == {("telegram", "42", None)}
     assert success_lines, (
         "Expected INFO 'Sent restart notification' when send succeeded; "
         f"got records: {[(r.levelname, r.getMessage()) for r in caplog.records]}"
     )
     assert not notify_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_send_restart_notification_delivers_multi_target_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    notify_path = tmp_path / ".restart_notify.json"
+    notify_path.write_text(json.dumps({
+        "message": "♻️ Gateway online — Hermes is back and ready.",
+        "targets": [
+            {"platform": "telegram", "chat_id": "42"},
+            {"platform": "telegram", "chat_id": "99", "thread_id": "topic-7"},
+        ],
+    }))
+
+    runner, adapter = make_restart_runner()
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="m-1"))
+
+    delivered = await runner._send_restart_notification()
+
+    assert delivered == {
+        ("telegram", "42", None),
+        ("telegram", "99", "topic-7"),
+    }
+    assert adapter.send.await_count == 2
+    assert adapter.send.await_args_list[0].args[:2] == (
+        "42",
+        "♻️ Gateway online — Hermes is back and ready.",
+    )
+    assert adapter.send.await_args_list[1].kwargs["metadata"] == {"thread_id": "topic-7"}
+    assert not notify_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_restart_shutdown_writes_completion_targets_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    runner, adapter = make_restart_runner()
+    runner._restart_requested = True
+    runner._running_agents["agent:main:telegram:dm:999"] = MagicMock()
+    runner.config.platforms[Platform.TELEGRAM].home_channel = HomeChannel(
+        platform=Platform.TELEGRAM,
+        chat_id="home-42",
+        name="Ops Home",
+    )
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="m-1"))
+
+    await runner._notify_active_sessions_of_shutdown()
+
+    data = json.loads((tmp_path / ".restart_notify.json").read_text())
+    assert data["message"] == "♻️ Gateway online — Hermes is back and ready."
+    assert data["targets"] == [
+        {"platform": "telegram", "chat_id": "999"},
+        {"platform": "telegram", "chat_id": "home-42"},
+    ]
+
+
+def test_restart_marker_merge_preserves_existing_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    notify_path = tmp_path / ".restart_notify.json"
+    notify_path.write_text(json.dumps({
+        "platform": "telegram",
+        "chat_id": "42",
+        "message": "♻ Gateway restarted successfully. Your session continues.",
+    }))
+
+    runner, _adapter = make_restart_runner()
+    runner._write_restart_notification_marker(
+        [("telegram", "home-42", None)],
+        message="♻️ Gateway online — Hermes is back and ready.",
+    )
+
+    data = json.loads(notify_path.read_text())
+    assert data["message"] == "♻ Gateway restarted successfully. Your session continues."
+    assert data["targets"] == [
+        {"platform": "telegram", "chat_id": "42"},
+        {"platform": "telegram", "chat_id": "home-42"},
+    ]
 
 
 @pytest.mark.asyncio
